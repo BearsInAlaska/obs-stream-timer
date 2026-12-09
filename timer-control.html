@@ -165,6 +165,10 @@
       <label class="chip"><input type="checkbox" data-key="style.units.ms"><span>.MS</span></label>
     </div>
   </div>
+  <p class="note" style="margin:12px 0 2px"><b>Auto-restart</b>: start over from the top and play by itself…</p>
+  <div class="row"><label>Scene switch</label><label class="switch" title="Restart and play every time you switch to a scene with the timer"><input type="checkbox" data-key="auto.scene"><span></span></label><span class="note" style="margin:0">when you switch to a scene with the timer</span></div>
+  <div class="row"><label>Going live</label><label class="switch" title="Restart and play when you start streaming"><input type="checkbox" data-key="auto.live"><span></span></label><span class="note" style="margin:0">when you start streaming</span></div>
+  <p class="note">These work even when this panel is closed.</p>
 </div>
 
 <details class="card" open>
@@ -302,7 +306,8 @@ const AQ = (() => {
       align: 'mc', edge: 20,
       units: { h: true, m: true, s: true, ms: true }
     },
-    alert: { type: 'flashmsg', message: "TIME'S UP!", flashColor: '#84299a', sound: 'chime', volume: 80, soundPath: '', customName: '' }
+    alert: { type: 'flashmsg', message: "TIME'S UP!", flashColor: '#84299a', sound: 'chime', volume: 80, soundPath: '', customName: '' },
+    auto: { scene: false, live: false }   // auto-restart on scene switch / when going live (run by the overlay)
   };
   const clone = o => JSON.parse(JSON.stringify(o));
   function merge(base, over) {
@@ -338,8 +343,8 @@ const AQ = (() => {
   /* ---------- Message bus: OBS WebSocket + same-browser fallbacks ---------- */
   const CH = 'aq-stream-timer';
   class Bus {
-    constructor({ pw = '', port = 4455, onMessage = () => {}, onStatus = () => {} }) {
-      Object.assign(this, { pw, port, onMessage, onStatus, ws: null, ok: false, rid: 0, closed: false });
+    constructor({ pw = '', port = 4455, onMessage = () => {}, onStatus = () => {}, events = 1, onEvent = null }) {
+      Object.assign(this, { pw, port, onMessage, onStatus, events, onEvent, ws: null, ok: false, rid: 0, closed: false, waiting: new Map() });
       try { this.bc = new BroadcastChannel(CH); this.bc.onmessage = e => this.onMessage(e.data); } catch (e) {}
       try { addEventListener('storage', e => { if (e.key === CH && e.newValue) this.onMessage(JSON.parse(e.newValue)); }); } catch (e) {}
       this.connect();
@@ -354,7 +359,7 @@ const AQ = (() => {
       ws.onmessage = async ev => {
         const m = JSON.parse(ev.data);
         if (m.op === 0) {
-          const d = { rpcVersion: 1, eventSubscriptions: 1 };
+          const d = { rpcVersion: 1, eventSubscriptions: this.events };
           if (m.d.authentication) {
             if (!this.pw) { this.onStatus('no-password'); ws.close(); return; }
             d.authentication = obsAuth(this.pw, m.d.authentication.salt, m.d.authentication.challenge);
@@ -364,14 +369,29 @@ const AQ = (() => {
           this.ok = true; this.onStatus('connected'); this.onReady && this.onReady();
         } else if (m.op === 5 && m.d.eventType === 'CustomEvent' && m.d.eventData && m.d.eventData.aqTimer) {
           this.onMessage(m.d.eventData.aqTimer);
+        } else if (m.op === 5) {
+          this.onEvent && this.onEvent(m.d.eventType, m.d.eventData || {});
+        } else if (m.op === 7 && this.waiting.has(m.d.requestId)) {
+          const done = this.waiting.get(m.d.requestId); this.waiting.delete(m.d.requestId);
+          done(m.d.requestStatus && m.d.requestStatus.result ? (m.d.responseData || {}) : null);
         }
       };
       ws.onclose = ev => {
         this.ok = false;
+        this.waiting.forEach(done => done(null)); this.waiting.clear();
         if (ev.code === 4009) { this.onStatus('auth-failed'); this.retry = setTimeout(() => this.connect(), 10000); }
         else { this.onStatus(this.pw ? 'offline' : 'no-password'); this.retry = setTimeout(() => this.connect(), 3000); }
       };
       ws.onerror = () => {};
+    }
+    request(requestType, requestData = {}) {   // resolves with the response data, or null on failure
+      if (!this.ok) return Promise.resolve(null);
+      const requestId = 'aqr' + (++this.rid);
+      return new Promise(res => {
+        this.waiting.set(requestId, res);
+        setTimeout(() => { if (this.waiting.delete(requestId)) res(null); }, 4000);
+        this.ws.send(JSON.stringify({ op: 6, d: { requestType, requestId, requestData } }));
+      });
     }
     send(msg, { local = true } = {}) {
       if (this.ok) this.ws.send(JSON.stringify({ op: 6, d: { requestType: 'BroadcastCustomEvent', requestId: 'aq' + (++this.rid), requestData: { eventData: { aqTimer: msg } } } }));
@@ -427,6 +447,8 @@ const AQ = (() => {
   let state = AQ.merge(AQ.DEFAULTS, saved.state || {});
   if (typeof state.alert.sound === 'boolean') state.alert.sound = state.alert.sound ? 'chime' : 'none'; // v1 settings
   let creds = { pw: saved.pw || '', port: saved.port || 4455 };
+  let migrated = false;   // carry over the earlier dock-only Auto-restart switch
+  try { if (!(saved.state && saved.state.auto) && localStorage.getItem('aq-stream-timer-autorestart') === '1') { state.auto.scene = true; migrated = true; } } catch (e) {}
   let customSound = ''; try { customSound = localStorage.getItem(SKEY) || ''; } catch (e) {}
   const get = (p) => p.split('.').reduce((o, k) => o[k], state);
   const set = (p, v) => { const ks = p.split('.'), last = ks.pop(); ks.reduce((o, k) => o[k], state)[last] = v; };
@@ -435,19 +457,21 @@ const AQ = (() => {
   const preview = $('#preview');
   preview.src = 'timer-overlay.html?embed=1';
   let pending = false, testFlag = false;
-  function push(test = false) {
+  let rev = saved.rev || 0;            // when the timer was last changed (newest copy wins)
+  function push(test = false, bump = true) {
+    if (bump) rev = Date.now();
     testFlag = testFlag || test;
     if (pending) return; pending = true;
     requestAnimationFrame(() => {
       pending = false;
-      const msg = { t: 'state', state, test: testFlag }; testFlag = false;
+      const msg = { t: 'state', state, rev, test: testFlag }; testFlag = false;
       bus.send(msg);
       try { preview.contentWindow.postMessage(msg, '*'); } catch (e) {}
-      try { localStorage.setItem(KEY, JSON.stringify({ state, ...creds, customFonts })); } catch (e) {}
+      try { localStorage.setItem(KEY, JSON.stringify({ state, rev, ...creds, customFonts })); } catch (e) {}
     });
   }
   function pushSound() { if (customSound) bus.send({ t: 'sound', data: customSound }); }
-  preview.addEventListener('load', () => push());
+  preview.addEventListener('load', () => push(false, false));
 
   /* ---------- connection ---------- */
   const statusMap = {
@@ -458,14 +482,25 @@ const AQ = (() => {
   };
   const bus = new AQ.Bus({
     pw: creds.pw, port: creds.port,
-    onMessage: m => { if (m && m.t === 'hello') { push(); pushSound(); } },
+    onMessage: m => {
+      if (m && m.t === 'hello') { push(false, false); pushSound(); }
+      // the overlay changed the timer on its own (auto-restart), maybe while this panel was closed
+      else if (m && m.t === 'state' && m.from === 'overlay' && (m.rev || 0) > rev) {
+        state.timer = AQ.merge(AQ.DEFAULTS, m.state).timer; rev = m.rev;
+        push(false, false); syncTransport();
+      }
+    },
     onStatus: s => {
       const [cls, txt] = statusMap[s] || ['', s];
       $('#dot').className = 'dot ' + cls; $('#statusTxt').textContent = txt;
       if (s === 'no-password' || s === 'auth-failed') $('#connCard').open = true;
     }
   });
-  bus.onReady = () => { push(); pushSound(); };
+  bus.onReady = () => {
+    // ask the overlay(s) first, in case the timer was restarted while this panel was closed
+    bus.send({ t: 'ask' }, { local: false }); try { bus.bc && bus.bc.postMessage({ t: 'ask' }); } catch (e) {}
+    setTimeout(() => { push(false, migrated); migrated = false; pushSound(); }, 700);
+  };
   function overlayUrl() {
     const base = location.href.replace(/[?#].*$/, '').replace(/[^/]*$/, '') + 'timer-overlay.html';
     const q = new URLSearchParams(); if (creds.pw) q.set('pw', creds.pw); if (+creds.port !== 4455) q.set('port', creds.port);
@@ -496,6 +531,7 @@ const AQ = (() => {
     push(); syncTransport();
   }
   function reset() { const t = state.timer; t.running = false; t.accumulated = 0; t.startedAt = 0; push(); syncTransport(); }
+
   function addTime(ms) {
     const t = state.timer;
     if (t.mode === 'down') t.duration = Math.max(0, t.duration + ms);

@@ -2,10 +2,12 @@
 
 A simple, customizable on-screen timer for OBS, controlled from a dock right inside OBS.
 
+**Latest version: v0.2.0** · [What's new](CHANGELOG.md)
+
 <p align="center">
-  <img src="images/Overview.png" alt="Stream Timer control panel docked in OBS" width="300">
+  <img src="images/Overview.png" alt="Stream Timer control panel docked in OBS" width="300" align="top">
   &nbsp;&nbsp;
-  <img src="images/Features.png" alt="Position, Frame, Text and Timer Done Alert settings" width="300">
+  <img src="images/Features.png" alt="Position, Frame, Text and Timer Done Alert settings" width="300" align="top">
 </p>
 
 Hi! I'm **Bears**, the creator of Stream Timer for OBS.
@@ -17,6 +19,7 @@ Thanks for using it and happy streaming! 🐻
 ## ✨ Features
 
 - **Countdown or count up**, with quick −1m / +1m / +5m / +10m buttons
+- **Auto-restart:** the timer can start over and play by itself when you switch to a scene with the timer, when you go live, or both. Works even with the control panel closed
 - **Choose what to show:** any mix of HH : MM : SS . MS
 - **Style it your way:** font (including fonts installed on your PC), weight, color, size, background, stroke, rounded corners, and drop shadow
 - **9-point positioning:** the timer grows away from its anchor, so it never runs off screen
@@ -24,18 +27,18 @@ Thanks for using it and happy streaming! 🐻
 - **Personalize the panel** with your own UI color
 - **Live preview** right in the control panel
 - Settings **save automatically** and come back every time you open OBS
-- **Doesn't touch your scenes** or anything else in OBS
+- **Never changes your scenes** or anything else in OBS
 
 ## 🎨 Make it yours
 
 Match the control panel to your stream's colors with **UI Color**. Pick one of the presets, choose any color from the color wheel, or type in your brand's hex code. Button text switches between light and dark automatically so it always stays readable.
 
 <p align="center">
-  <img src="images/Color%20Options.png" alt="UI Color settings with presets, color wheel and hex code" width="260">
+  <img src="images/Color%20Options.png" alt="UI Color settings with presets, color wheel and hex code" width="260" align="top">
   &nbsp;
-  <img src="images/Control%20Panel%20-%20Color%201.png" alt="Control panel with a gold UI color" width="260">
+  <img src="images/Control%20Panel%20-%20Color%201.png" alt="Control panel with a gold UI color" width="260" align="top">
   &nbsp;
-  <img src="images/Control%20Panel%20-%20Color%202.png" alt="Control panel with a coral UI color" width="260">
+  <img src="images/Control%20Panel%20-%20Color%202.png" alt="Control panel with a coral UI color" width="260" align="top">
 </p>
 
 ## 📋 Requirements
@@ -45,9 +48,12 @@ Match the control panel to your stream's colors with **UI Color**. Pick one of t
 
 ## 📦 Download
 
-1. Click the green **Code** button at the top of this page, then **Download ZIP**.
-2. Unzip it somewhere permanent, like your Documents folder.
+1. Go to the **[Releases page](../../releases)**. The newest version is at the top.
+2. Under **Assets**, click **Source code (zip)** to download it.
+3. Unzip it somewhere permanent, like your Documents folder.
    If you move the folder later, redo steps 2 and 4 below with the new location.
+
+Each release also lists what's new in that version.
 
 Keep all the files together in the same folder:
 
@@ -89,6 +95,13 @@ Keep all the files together in the same folder:
 
 **Done!** Press **Play** in the panel to test it.
 
+## ⬆️ Updating to a new version
+
+1. Download the new version from the [Releases page](../../releases) and unzip it.
+2. Copy the new files over your old ones, in the same folder (replace when asked). Your settings are kept.
+3. In OBS, right-click the Stream Timer panel → **Reload**.
+4. Open the timer's Browser Source properties and click **Refresh cache of current page**.
+
 ## 🎮 Using it
 
 | Section | What it does |
@@ -97,6 +110,7 @@ Keep all the files together in the same folder:
 | **−1m / +1m / +5m / +10m** | Add or remove time, even while it's running |
 | **Test alert** | Shows the "time's up" alert for 5 seconds |
 | **Timer** | Countdown or count up, starting time, and which units to show |
+| **Auto-restart** | **Scene switch:** starts the timer over and plays it every time you switch to a scene with the timer (moving between two scenes that both have it keeps it going). **Going live:** starts it over and plays it the moment you start streaming. Both work even with the control panel closed. |
 | **Position** | Where the timer sits on screen, and how far from the edge |
 | **Frame** | Corners, background color and opacity, stroke, drop shadow, padding |
 | **Text** | Font, weight, color, and size. If your font isn't listed, type its exact name in the search box and press Enter. |
@@ -148,6 +162,12 @@ Right-click the panel → **Reload**, and click **Refresh cache of current page*
 </details>
 
 <details>
+<summary><b>Auto-restart doesn't do anything</b></summary>
+
+The timer itself talks to OBS to notice scene switches and going live, so its Browser Source URL must come from **Copy overlay URL** (it includes your WebSocket password). Paste it again if you set the source up another way, then click **Refresh cache of current page**.
+</details>
+
+<details>
 <summary><b>The alert sound plays on my PC but not on stream</b></summary>
 
 Check **Control audio via OBS** in the Browser Source, and make sure its fader isn't muted in the Audio Mixer.
@@ -166,3 +186,7 @@ Found a bug or have an idea? I'd love to hear it!
 - **Email:** bearsinalaska@gmail.com
 
 If Stream Timer helps your stream, a ⭐ on this repo means a lot!
+
+## 📄 License
+
+Stream Timer is free and open source under the [MIT License](LICENSE). You're welcome to use it, share it, and change it, as long as the original copyright notice stays included.

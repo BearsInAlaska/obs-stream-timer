@@ -79,7 +79,8 @@ const AQ = (() => {
       align: 'mc', edge: 20,
       units: { h: true, m: true, s: true, ms: true }
     },
-    alert: { type: 'flashmsg', message: "TIME'S UP!", flashColor: '#84299a', sound: 'chime', volume: 80, soundPath: '', customName: '' }
+    alert: { type: 'flashmsg', message: "TIME'S UP!", flashColor: '#84299a', sound: 'chime', volume: 80, soundPath: '', customName: '' },
+    auto: { scene: false, live: false }   // auto-restart on scene switch / when going live (run by the overlay)
   };
   const clone = o => JSON.parse(JSON.stringify(o));
   function merge(base, over) {
@@ -115,8 +116,8 @@ const AQ = (() => {
   /* ---------- Message bus: OBS WebSocket + same-browser fallbacks ---------- */
   const CH = 'aq-stream-timer';
   class Bus {
-    constructor({ pw = '', port = 4455, onMessage = () => {}, onStatus = () => {} }) {
-      Object.assign(this, { pw, port, onMessage, onStatus, ws: null, ok: false, rid: 0, closed: false });
+    constructor({ pw = '', port = 4455, onMessage = () => {}, onStatus = () => {}, events = 1, onEvent = null }) {
+      Object.assign(this, { pw, port, onMessage, onStatus, events, onEvent, ws: null, ok: false, rid: 0, closed: false, waiting: new Map() });
       try { this.bc = new BroadcastChannel(CH); this.bc.onmessage = e => this.onMessage(e.data); } catch (e) {}
       try { addEventListener('storage', e => { if (e.key === CH && e.newValue) this.onMessage(JSON.parse(e.newValue)); }); } catch (e) {}
       this.connect();
@@ -131,7 +132,7 @@ const AQ = (() => {
       ws.onmessage = async ev => {
         const m = JSON.parse(ev.data);
         if (m.op === 0) {
-          const d = { rpcVersion: 1, eventSubscriptions: 1 };
+          const d = { rpcVersion: 1, eventSubscriptions: this.events };
           if (m.d.authentication) {
             if (!this.pw) { this.onStatus('no-password'); ws.close(); return; }
             d.authentication = obsAuth(this.pw, m.d.authentication.salt, m.d.authentication.challenge);
@@ -141,14 +142,29 @@ const AQ = (() => {
           this.ok = true; this.onStatus('connected'); this.onReady && this.onReady();
         } else if (m.op === 5 && m.d.eventType === 'CustomEvent' && m.d.eventData && m.d.eventData.aqTimer) {
           this.onMessage(m.d.eventData.aqTimer);
+        } else if (m.op === 5) {
+          this.onEvent && this.onEvent(m.d.eventType, m.d.eventData || {});
+        } else if (m.op === 7 && this.waiting.has(m.d.requestId)) {
+          const done = this.waiting.get(m.d.requestId); this.waiting.delete(m.d.requestId);
+          done(m.d.requestStatus && m.d.requestStatus.result ? (m.d.responseData || {}) : null);
         }
       };
       ws.onclose = ev => {
         this.ok = false;
+        this.waiting.forEach(done => done(null)); this.waiting.clear();
         if (ev.code === 4009) { this.onStatus('auth-failed'); this.retry = setTimeout(() => this.connect(), 10000); }
         else { this.onStatus(this.pw ? 'offline' : 'no-password'); this.retry = setTimeout(() => this.connect(), 3000); }
       };
       ws.onerror = () => {};
+    }
+    request(requestType, requestData = {}) {   // resolves with the response data, or null on failure
+      if (!this.ok) return Promise.resolve(null);
+      const requestId = 'aqr' + (++this.rid);
+      return new Promise(res => {
+        this.waiting.set(requestId, res);
+        setTimeout(() => { if (this.waiting.delete(requestId)) res(null); }, 4000);
+        this.ws.send(JSON.stringify({ op: 6, d: { requestType, requestId, requestData } }));
+      });
     }
     send(msg, { local = true } = {}) {
       if (this.ok) this.ws.send(JSON.stringify({ op: 6, d: { requestType: 'BroadcastCustomEvent', requestId: 'aq' + (++this.rid), requestData: { eventData: { aqTimer: msg } } } }));
@@ -200,7 +216,14 @@ const AQ = (() => {
 (() => {
   const qs = new URLSearchParams(location.search);
   const embed = qs.has('embed');            // used by the control panel's live preview
-  let state = AQ.merge(AQ.DEFAULTS, AQ.storedState() || {});
+  // The overlay keeps its own copy of the settings so it keeps working (and auto-restarting)
+  // while the control panel dock is closed. `rev` = when the timer was last changed, so the
+  // newest copy always wins when the panel and overlay(s) compare notes.
+  const SAVE = 'aq-stream-timer-overlay';
+  let mine = {}; if (!embed) try { mine = JSON.parse(localStorage.getItem(SAVE)) || {}; } catch (e) {}
+  let state = AQ.merge(AQ.DEFAULTS, mine.state || AQ.storedState() || {});
+  let rev = mine.rev || 0;
+  const save = () => { if (!embed) try { localStorage.setItem(SAVE, JSON.stringify({ state, rev })); } catch (e) {} };
   const box = document.getElementById('box'), txt = document.getElementById('txt');
   const stage = document.getElementById('stage');
   let digitW = 0, lastStr = '', lastShape = '', alerting = false, prevVal = null, customSound = '', testUntil = 0;
@@ -287,11 +310,18 @@ const AQ = (() => {
     requestAnimationFrame(tick);
   }
 
+  let bus = null;
   function receive(msg) {
     if (msg && msg.t === 'sound') { customSound = msg.data || ''; return; }
+    if (msg && msg.t === 'ask' && bus) { share(); return; }      // the panel just opened: tell it where the timer is
     if (!msg || msg.t !== 'state') return;
+    if (!embed) {
+      if ((msg.rev || 0) < rev) return;                            // older than what we have; ignore
+      rev = msg.rev || rev;
+    }
     const old = JSON.stringify(state.style) + JSON.stringify(state.alert);
     state = AQ.merge(AQ.DEFAULTS, msg.state);
+    save();
     if (JSON.stringify(state.style) + JSON.stringify(state.alert) !== old) applyStyle();
     if (msg.test) { testUntil = Date.now() + 5000; startAlert(); }
   }
@@ -300,9 +330,69 @@ const AQ = (() => {
   if (embed) {
     addEventListener('message', e => receive(e.data));
   } else {
-    const bus = new AQ.Bus({ pw: qs.get('pw') || '', port: +(qs.get('port') || 4455), onMessage: receive });
-    bus.onReady = () => bus.send({ t: 'hello' }, { local: false });
+    bus = new AQ.Bus({
+      pw: qs.get('pw') || '', port: +(qs.get('port') || 4455), onMessage: receive,
+      events: 1 | 4 | 64,   // General (custom events) + Scenes (program scene changes) + Outputs (stream start)
+      onEvent: (type, data) => {
+        if (type === 'CurrentProgramSceneChanged') onProgramScene(data.sceneName);
+        else if (type === 'StreamStateChanged' && data.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' && state.auto.live) restart();
+      }
+    });
+    bus.onReady = async () => {
+      bus.send({ t: 'hello' }, { local: false });
+      if (rev) share();                                           // let an open panel catch up if we're newer
+      const r = await bus.request('GetCurrentProgramScene');     // know where we start, so the first switch is judged right
+      if (r) onProgramScene(r.currentProgramSceneName || r.sceneName, { initial: true });
+    };
     try { bus.bc && bus.bc.postMessage({ t: 'hello' }); } catch (e) {}
+  }
+
+  /* ---------- auto-restart (runs here so it works with the panel closed) ---------- */
+  function share() { bus.send({ t: 'state', state, rev, from: 'overlay' }); }
+  function restart() {
+    const t = state.timer;
+    t.accumulated = 0; t.startedAt = Date.now(); t.running = true;
+    rev = Date.now(); save(); share();          // tell the panel and any other copies of the timer
+  }
+  const isTimerUrl = u => /timer-overlay\.html/i.test(u || '') && !/[?&]embed\b/.test(u || '');
+  async function inputIsTimer(name, kind, seen) {
+    if (kind !== 'browser_source' && kind !== 'source-clone') return false;
+    const r = await bus.request('GetInputSettings', { inputName: name });
+    if (!r) return false;
+    const s = r.inputSettings || {};
+    if (kind === 'browser_source') return isTimerUrl(s.url) || isTimerUrl(s.local_file);
+    const target = s.clone || s.source;                          // Source Clone: follow it to what it copies
+    if (!target || seen.has('src:' + target)) return false;
+    seen.add('src:' + target);
+    const t = await bus.request('GetInputSettings', { inputName: target });
+    if (t) return t.inputKind === 'browser_source' && (isTimerUrl((t.inputSettings || {}).url) || isTimerUrl((t.inputSettings || {}).local_file));
+    return sceneHasTimer(target, seen);                          // cloning a whole scene
+  }
+  async function sceneHasTimer(sceneName, seen = new Set(), group = false) {
+    if (!sceneName || seen.has(sceneName) || seen.size > 60) return false;
+    seen.add(sceneName);
+    const r = await bus.request(group ? 'GetGroupSceneItemList' : 'GetSceneItemList', { sceneName });
+    if (!r) return false;
+    for (const it of r.sceneItems || []) {
+      if (!it.sceneItemEnabled) continue;                        // hidden in this scene → not on screen
+      if (it.isGroup) { if (await sceneHasTimer(it.sourceName, seen, true)) return true; }
+      else if (it.sourceType === 'OBS_SOURCE_TYPE_SCENE') { if (await sceneHasTimer(it.sourceName, seen)) return true; }
+      else if (await inputIsTimer(it.sourceName, it.inputKind, seen)) return true;
+    }
+    return false;
+  }
+  let prevHadTimer = null, sceneCheck = 0;
+  const loadedAt = Date.now();
+  async function onProgramScene(sceneName, { initial = false } = {}) {
+    const id = ++sceneCheck;
+    const has = await sceneHasTimer(sceneName);
+    if (id !== sceneCheck) return;                               // a newer switch happened while we were looking
+    // Came from a scene without the timer. If the Browser Source has "Shutdown source when not visible"
+    // or "Refresh browser when scene becomes active" on, OBS starts this page fresh as you arrive,
+    // so a page that just started on a scene with the timer counts as arriving too.
+    const arrived = has && (initial ? Date.now() - loadedAt < 15000 : prevHadTimer === false);
+    prevHadTimer = has;
+    if (arrived && state.auto.scene) restart();
   }
   requestAnimationFrame(tick);
 })();
